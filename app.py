@@ -64,7 +64,7 @@ def detect_table_code(df_raw):
 def find_header_row(df_raw):
     keywords = ['Jan', 'Feb', 'Mar', 'Q1', 'Q2', 'Q3', 'Q4']
     for idx, row in df_raw.iterrows():
-        row_text = " ".join(row.astype(str))
+        row_text = " ".join([str(x) for x in row])
         count = sum(k in row_text for k in keywords)
         if count >= 2:
             return idx
@@ -640,36 +640,44 @@ if rules_file is not None and "loaded_rules_name" not in st.session_state:
 # MAIN APP PROCESSING
 # -----------------------------------------------------------------------------
 
+@st.cache_data(show_spinner=False)
+def load_and_process_files(uploaded_files):
+    all_long_df_list = []
+    errors = []
+    for file in uploaded_files:
+        # Reset file pointer before reading
+        file.seek(0)
+        res, err = process_file(file)
+        if err:
+            errors.append(f"File {file.name}: {err}")
+        else:
+            table_code, df = res
+            cleaned_df = clean_dataframe(df, min_year=2010)
+            cleaned_df["Tabel"] = table_code
+            melted = melt_table(cleaned_df)
+            splitted = split_period(melted)
+            all_long_df_list.append(splitted)
+    
+    if all_long_df_list:
+        return pd.concat(all_long_df_list, ignore_index=True), errors
+    return pd.DataFrame(), errors
+
 if not tabel_seki_files:
     st.info("👈 Silakan upload file Tabel SEKI di panel kiri untuk memulai.")
 else:
     # 1. Process files
     with st.spinner("Processing uploaded Excel files..."):
-        all_long_df_list = []
-        errors = []
-        
-        for file in tabel_seki_files:
-            res, err = process_file(file)
-            if err:
-                errors.append(f"File {file.name}: {err}")
-            else:
-                table_code, df = res
-                cleaned_df = clean_dataframe(df, min_year=2010)
-                cleaned_df["Tabel"] = table_code
-                melted = melt_table(cleaned_df)
-                splitted = split_period(melted)
-                all_long_df_list.append(splitted)
+        all_long_df, errors = load_and_process_files(tabel_seki_files)
         
         if errors:
-            with st.expander("⚠️ File Processing Warnings/Errors"):
+            with st.expander("⚠️ File Processing Warnings/Errors", expanded=True):
                 for err in errors:
                     st.warning(err)
                     
-        if all_long_df_list:
-            all_long_df = pd.concat(all_long_df_list, ignore_index=True)
+        if not all_long_df.empty:
             tabel_tersedia = sorted(all_long_df["Tabel"].unique())
             
-            st.success(f"✓ Berhasil memuat {len(all_long_df_list)} tabel. ({all_long_df.shape[0]:,} records total)")
+            st.success(f"✓ Berhasil memuat {len(tabel_tersedia)} tabel. ({all_long_df.shape[0]:,} records total)")
             
             # Interactive selections
             col1, col2 = st.columns(2)
