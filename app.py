@@ -15,6 +15,9 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+# Prevent emoji from rendering as oversized icon in custom HTML
+# by using Streamlit native title instead
+
 # Custom styles for premium look
 st.markdown("""
     <style>
@@ -67,7 +70,7 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="main-title">📊 Statistic Quality</div>', unsafe_allow_html=True)
+st.markdown('<div class="main-title">Statistic Quality</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Horizontal, Vertical, & Consistency Checks for Statistical Table Data</div>', unsafe_allow_html=True)
 
 # =============================================================================
@@ -445,21 +448,24 @@ def build_vertical_rules(dictionary):
     dictionary["No"]     = dictionary["No"].astype(str).str.strip()
     dictionary["Parent"] = dictionary["Parent"].astype(str).str.strip()
 
-    key_lookup = dictionary.set_index(["Tabel", "Key"])[["No", "Label"]].to_dict("index")
+    # Handle duplicate keys: keep first occurrence only
+    dict_dedup = dictionary.drop_duplicates(subset=["Tabel", "Key"], keep="first")
+    key_lookup = dict_dedup.set_index(["Tabel", "Key"])[["No", "Label"]].to_dict("index")
 
     rules = []
 
     for _, row in dictionary.iterrows():
         tabel      = row["Tabel"]
-        child_no   = row["No"]
-        child_key  = row["Key"]
+        child_no   = str(row["No"]).strip()
+        child_key  = str(row["Key"]).strip()
         child_label = row["Label"]
-        parent_raw = row["Parent"]
+        parent_raw = str(row["Parent"]).strip() if pd.notna(row["Parent"]) else ""
 
-        if parent_raw in ("nan", "", "None"):
+        # Skip rows without parent
+        if parent_raw in ("nan", "", "None", "<NA>") or pd.isna(row["Parent"]):
             continue
 
-        parent_keys = [p.strip() for p in parent_raw.split(";") if p.strip()]
+        parent_keys = [p.strip() for p in str(parent_raw).split(";") if p.strip()]
 
         for pk in parent_keys:
             lookup_key = (tabel, pk)
@@ -476,7 +482,7 @@ def build_vertical_rules(dictionary):
                 "Child_No"    : child_no,
                 "Child_Key"   : child_key,
                 "Child_Label" : child_label,
-                "Rule_Group"  : row.get("Rule_group", ""),
+                "Rule_Group"  : str(row.get("Rule_group", "")) if pd.notna(row.get("Rule_group", "")) else "",
             })
 
     return pd.DataFrame(rules)
