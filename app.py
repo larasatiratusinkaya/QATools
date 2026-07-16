@@ -15,9 +15,6 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Prevent emoji from rendering as oversized icon in custom HTML
-# by using Streamlit native title instead
-
 # Custom styles for premium look
 st.markdown("""
     <style>
@@ -71,7 +68,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.markdown('<div class="main-title">Statistic Quality</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">Horizontal, Vertical, & Consistency Checks for Statistical Table Data</div>', unsafe_allow_html=True)
+st.markdown('<div class="subtitle">Consistency and Plausibility Checks for Statistical Table Data</div>', unsafe_allow_html=True)
 
 # =============================================================================
 # HELPER FUNCTIONS
@@ -273,6 +270,30 @@ def split_period(long_df):
     long_df["Subperiode"] = long_df["Subperiode"].fillna("YEAR")
     return long_df
 
+def format_df(df, numeric_cols):
+    """Format numeric columns with thousands separator."""
+    if df.empty: return df
+    format_dict = {col: "{:,.2f}" for col in numeric_cols if col in df.columns}
+    return df.style.format(format_dict, na_rep="")
+
+def get_excel_download(df_summary, df_selisih, df_ok, numeric_cols):
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        from openpyxl.styles import Font
+        df_summary.to_excel(writer, sheet_name="Summary", index=False)
+        df_selisih.drop(columns=["Status"], errors="ignore").to_excel(writer, sheet_name="Selisih Only", index=False)
+        df_ok.drop(columns=["Status"], errors="ignore").to_excel(writer, sheet_name="OK Only", index=False)
+        for sn, df in [("Summary", df_summary), ("Selisih Only", df_selisih.drop(columns=["Status"], errors="ignore")), ("OK Only", df_ok.drop(columns=["Status"], errors="ignore"))]:
+            if sn in writer.sheets:
+                ws = writer.sheets[sn]
+                for cell in ws[1]: cell.font = Font(bold=True)
+                for col_idx, col_name in enumerate(df.columns, 1):
+                    if col_name in numeric_cols:
+                        col_letter = ws.cell(row=1, column=col_idx).column_letter
+                        for row in range(2, ws.max_row + 1):
+                            ws[f"{col_letter}{row}"].number_format = "#,##0.00"
+    return output.getvalue()
+
 # =============================================================================
 # CHECK LOGIC — Horizontal
 # =============================================================================
@@ -286,7 +307,7 @@ def horizontal_check(long_df, tolerance=0.1):
             continue
         rule_ref = str(rule_ref).strip().upper()
         if rule_ref == "SPC":
-            continue  # handled by derived_check
+            continue
 
         year_rows = grp[grp["Subperiode"] == "YEAR"]
         if len(year_rows) == 0:
@@ -313,11 +334,10 @@ def horizontal_check(long_df, tolerance=0.1):
 
         results.append({
             "Tabel": tabel_val,
-            "No": no,
+            "No_Tabel": no,
             "Label": label,
             "Tahun": year,
-            "Rule": rule_ref,
-            "Nilai_Tahunan": float(year_value),
+            "Nilai_Asli": float(year_value),
             "Nilai_Check": float(check_value),
             "Diff": float(diff),
             "Status": status,
@@ -326,7 +346,7 @@ def horizontal_check(long_df, tolerance=0.1):
     return pd.DataFrame(results)
 
 # =============================================================================
-# CHECK LOGIC — Derived (Spc)
+# CHECK LOGIC — Derived (Spc) / Cross-Indicator Check
 # =============================================================================
 
 def parse_and_evaluate_formula(formula, tabel, subperiode, tahun, long_df):
@@ -423,16 +443,13 @@ def derived_check(long_df, dictionary, tolerance=0.01):
 
             results.append({
                 "Tabel"         : tabel,
-                "No"            : no,
+                "No_Tabel"      : no,
                 "Label"         : label,
-                "Periode"       : f"{subperiode} {int(tahun)}",
                 "Subperiode"    : subperiode,
                 "Tahun"         : int(tahun),
-                "Formula"       : formula,
-                "Expr_Evaluated": expr_evaluated,
-                "Nilai_Formula" : round(nilai_formula, 4),
-                "Nilai_Actual"  : round(float(nilai_actual), 4),
-                "Diff"          : round(float(diff), 4),
+                "Nilai_Asli"    : float(nilai_actual),
+                "Nilai_Check"   : float(nilai_formula),
+                "Diff"          : float(diff),
                 "Status"        : status,
             })
 
@@ -499,8 +516,7 @@ def vertical_check(long_df, rules_df, tolerance=0.1):
         ["Tabel", "Parent_No", "Parent_Label", "Rule_Group"]
     ):
         child_nos    = grp_rule["Child_No"].tolist()
-        child_labels = grp_rule.set_index("Child_No")["Child_Label"].to_dict()
-
+        
         df_tabel    = long_df[long_df["Tabel"] == tabel]
         parent_data = df_tabel[df_tabel["No"] == str(parent_no)]
         child_data  = df_tabel[df_tabel["No"].isin(child_nos)]
@@ -521,27 +537,18 @@ def vertical_check(long_df, rules_df, tolerance=0.1):
             c_grp["Nilai"] = pd.to_numeric(c_grp["Nilai"], errors="coerce")
             child_sum = c_grp["Nilai"].sum()
 
-            child_detail = " | ".join([
-                f"No{row['No']} {child_labels.get(row['No'], '')} = {row['Nilai']:,.2f}"
-                for _, row in c_grp.iterrows()
-                if pd.notna(row["Nilai"])
-            ])
-
             diff   = abs(child_sum - parent_value)
             status = "OK" if diff <= tolerance else "SELISIH"
 
             results.append({
                 "Tabel"        : tabel,
-                "Tahun"        : tahun,
+                "No_Tabel"     : parent_no,
+                "Label"        : parent_label,
                 "Subperiode"   : subperiode,
-                "Parent_No"    : parent_no,
-                "Parent_Label" : parent_label,
-                "Nilai_Parent" : float(parent_value),
-                "Sum_Child"    : float(child_sum),
+                "Tahun"        : tahun,
+                "Nilai_Asli"   : float(parent_value),
+                "Nilai_Check"  : float(child_sum),
                 "Diff"         : float(diff),
-                "Jumlah_Child" : len(c_grp),
-                "Child_Detail" : child_detail,
-                "Rule_Group"   : rule_group,
                 "Status"       : status,
             })
 
@@ -892,440 +899,496 @@ else:
                 selected_tabel = st.multiselect(
                     "Pilih Tabel yang ingin dicek:",
                     options=tabel_tersedia,
-                    default=tabel_tersedia,
-                    help="Pilih satu atau beberapa tabel. Default memilih semua."
+                    default=[],  # Kosong sebagai default
+                    help="Pilih satu atau beberapa tabel."
                 )
             with col2:
-                jenis_check = st.radio(
+                jenis_check = st.selectbox(
                     "Pilih Jenis Pengecekan:",
-                    options=["Horizontal Check", "Vertical Check", "Kewajaran Check"],
-                    horizontal=True
+                    options=["Horizontal Check", "Cross-Indicator Check", "Vertical Check", "Plausibility Check"]
                 )
 
-            df_selected = all_long_df[all_long_df["Tabel"].isin(selected_tabel)].copy()
+            if not selected_tabel:
+                st.info("Pilih minimal satu tabel untuk melihat hasil pengecekan.")
+            else:
+                df_selected = all_long_df[all_long_df["Tabel"].isin(selected_tabel)].copy()
 
-            # =================================================================
-            # HORIZONTAL CHECK
-            # =================================================================
-            if jenis_check == "Horizontal Check":
-                st.subheader("📊 Horizontal Check")
-                st.write("Memeriksa konsistensi nilai tahunan vs subperiode (jumlah bulanan/triwulanan) + Derived indicator check.")
+                # =================================================================
+                # HORIZONTAL CHECK
+                # =================================================================
+                if jenis_check == "Horizontal Check":
+                    st.subheader("📊 Horizontal Check")
+                    st.write("Memeriksa konsistensi nilai tahunan berdasarkan nilai subperiode (bulanan/triwulanan)")
 
-                if ref_master_file is None:
-                    st.warning("⚠️ Harap upload file Dictionary di panel kiri untuk menjalankan Horizontal Check.")
-                else:
-                    try:
-                        ref_master_file.seek(0)
-                        dictionary = pd.read_excel(ref_master_file, sheet_name="Dictionary")
+                    if ref_master_file is None:
+                        st.warning("⚠️ Harap upload file Dictionary di panel kiri untuk menjalankan Horizontal Check.")
+                    else:
+                        try:
+                            ref_master_file.seek(0)
+                            dictionary = pd.read_excel(ref_master_file, sheet_name="Dictionary")
 
-                        # Prepare data
-                        dictionary["No"] = pd.to_numeric(dictionary["No"], errors='coerce').astype(pd.Int64Dtype())
-                        df_check = df_selected.copy()
-                        df_check["No"] = pd.to_numeric(df_check["No"], errors='coerce').astype(pd.Int64Dtype())
+                            dictionary["No"] = pd.to_numeric(dictionary["No"], errors='coerce').astype(pd.Int64Dtype())
+                            df_check = df_selected.copy()
+                            df_check["No"] = pd.to_numeric(df_check["No"], errors='coerce').astype(pd.Int64Dtype())
 
-                        df_merged = df_check.merge(
-                            dictionary[["Tabel", "No", "Horizontal_Check"]],
-                            on=["Tabel", "No"],
-                            how="left"
-                        )
-
-                        hcol1, hcol2 = st.columns(2)
-                        with hcol1:
-                            tolerance = st.number_input("Toleransi Selisih:", min_value=0.0, max_value=100.0, value=0.1, step=0.01)
-                        with hcol2:
-                            filter_tahun_h = st.number_input("Filter mulai tahun (0 = semua):", min_value=0, max_value=2100, value=0, step=1)
-
-                        # Normalize for checks
-                        df_check_norm = df_merged.copy()
-                        df_check_norm["No"]    = df_check_norm["No"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
-                        df_check_norm["Tahun"] = pd.to_numeric(df_check_norm["Tahun"], errors="coerce")
-                        df_check_norm = df_check_norm[df_check_norm["No"] != "<NA>"]
-
-                        if filter_tahun_h > 0:
-                            df_check_norm = df_check_norm[df_check_norm["Tahun"] >= filter_tahun_h]
-
-                        with st.spinner("Calculating horizontal checks..."):
-                            hasil = horizontal_check(df_merged if filter_tahun_h == 0 else df_check_norm, tolerance=tolerance)
-                            hasil_derived = derived_check(
-                                df_selected if filter_tahun_h == 0 else df_check_norm,
-                                dictionary, tolerance=0.01
+                            df_merged = df_check.merge(
+                                dictionary[["Tabel", "No", "Horizontal_Check"]],
+                                on=["Tabel", "No"],
+                                how="left"
                             )
 
-                        # — Horizontal results —
-                        if not hasil.empty:
-                            hasil_selisih = hasil[hasil["Status"] == "SELISIH"].copy()
-                            hasil_ok = hasil[hasil["Status"] == "OK"].copy()
+                            hcol1, hcol2 = st.columns(2)
+                            with hcol1:
+                                tolerance = st.number_input("Toleransi Selisih:", min_value=0.0, max_value=100.0, value=0.1, step=0.01)
+                            with hcol2:
+                                filter_tahun_h = st.number_input("Filter mulai tahun (0 = semua):", min_value=0, max_value=2100, value=0, step=1)
 
-                            st.markdown("#### Horizontal Check Results")
-                            m_col1, m_col2, m_col3 = st.columns(3)
-                            m_col1.metric("Total Dicek", f"{len(hasil):,}")
-                            m_col2.metric("Total OK", f"{len(hasil_ok):,}")
-                            m_col3.metric("Total Selisih", f"{len(hasil_selisih):,}")
+                            df_check_norm = df_merged.copy()
+                            df_check_norm["No"]    = df_check_norm["No"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+                            df_check_norm["Tahun"] = pd.to_numeric(df_check_norm["Tahun"], errors="coerce")
+                            df_check_norm = df_check_norm[df_check_norm["No"] != "<NA>"]
 
-                            view_tab1, view_tab2, view_tab3 = st.tabs(["Summary (Semua)", "Selisih Only", "OK Only"])
-                            with view_tab1:
-                                st.dataframe(hasil, use_container_width=True)
-                            with view_tab2:
-                                if not hasil_selisih.empty:
-                                    st.dataframe(hasil_selisih, use_container_width=True)
-                                else:
-                                    st.success("Tidak ada data dengan status SELISIH! 🎉")
-                            with view_tab3:
-                                st.dataframe(hasil_ok, use_container_width=True)
-                        else:
-                            st.info("Tidak ada baris data yang cocok dengan Horizontal Check rules.")
+                            if filter_tahun_h > 0:
+                                df_check_norm = df_check_norm[df_check_norm["Tahun"] >= filter_tahun_h]
 
-                        # — Derived results —
-                        if not hasil_derived.empty:
-                            hasil_derived_selisih = hasil_derived[hasil_derived["Status"] == "SELISIH"].copy()
-                            hasil_derived_ok      = hasil_derived[hasil_derived["Status"] == "OK"].copy()
+                            with st.spinner("Calculating horizontal checks..."):
+                                data_to_check = df_merged if filter_tahun_h == 0 else df_check_norm
+                                hasil_all = horizontal_check(data_to_check, tolerance=tolerance)
+                                numeric_cols = ["Nilai_Asli", "Nilai_Check", "Diff"]
 
-                            st.markdown("---")
-                            st.markdown("#### Derived Indicator Check (Spc)")
-                            d_col1, d_col2, d_col3 = st.columns(3)
-                            d_col1.metric("Total Dicek", f"{len(hasil_derived):,}")
-                            d_col2.metric("Total OK", f"{len(hasil_derived_ok):,}")
-                            d_col3.metric("Total Selisih", f"{len(hasil_derived_selisih):,}")
-
-                            d_tab1, d_tab2 = st.tabs(["Derived Summary", "Derived Selisih"])
-                            with d_tab1:
-                                st.dataframe(hasil_derived, use_container_width=True)
-                            with d_tab2:
-                                if not hasil_derived_selisih.empty:
-                                    st.dataframe(hasil_derived_selisih, use_container_width=True)
-                                else:
-                                    st.success("Tidak ada derived indicator SELISIH! 🎉")
-
-                        # — Download combined Excel —
-                        output = BytesIO()
-                        with pd.ExcelWriter(output, engine="openpyxl") as writer:
-                            from openpyxl.styles import Font
-                            if not hasil.empty:
-                                hasil.to_excel(writer, sheet_name="Summary", index=False)
-                                hasil_selisih.to_excel(writer, sheet_name="Selisih Only", index=False)
-                                hasil_ok.to_excel(writer, sheet_name="OK Only", index=False)
-                                for sn in ["Summary", "Selisih Only", "OK Only"]:
-                                    ws = writer.sheets[sn]
-                                    for cell in ws[1]:
-                                        cell.font = Font(bold=True)
-                            if not hasil_derived.empty:
-                                hasil_derived.to_excel(writer, sheet_name="Derived_Summary", index=False)
-                                hasil_derived_selisih.to_excel(writer, sheet_name="Derived_Selisih", index=False)
-                                for sn in ["Derived_Summary", "Derived_Selisih"]:
-                                    ws = writer.sheets[sn]
-                                    for cell in ws[1]:
-                                        cell.font = Font(bold=True)
-
-                        WIB = pytz.timezone('Asia/Jakarta')
-                        tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
-                        st.download_button(
-                            label="📥 Download Hasil Horizontal Check (Excel)",
-                            data=output.getvalue(),
-                            file_name=f"Hasil_Horizontal_Check_{tanggal}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                        )
-
-                    except Exception as e:
-                        st.error(f"Terjadi kesalahan saat memproses data: {e}")
-
-            # =================================================================
-            # VERTICAL CHECK
-            # =================================================================
-            elif jenis_check == "Vertical Check":
-                st.subheader("📐 Vertical Check")
-                st.write("Memeriksa konsistensi vertikal: nilai parent harus = sum semua child-nya.")
-
-                if ref_master_file is None:
-                    st.warning("⚠️ Harap upload file Dictionary di panel kiri untuk menjalankan Vertical Check.")
-                else:
-                    try:
-                        ref_master_file.seek(0)
-                        dictionary = pd.read_excel(ref_master_file, sheet_name="Dictionary")
-
-                        vcol1, vcol2 = st.columns(2)
-                        with vcol1:
-                            tolerance_v = st.number_input("Toleransi Selisih:", min_value=0.0, max_value=100.0, value=0.1, step=0.01, key="tol_v")
-                        with vcol2:
-                            filter_tahun_v = st.number_input("Filter mulai tahun (0 = semua):", min_value=0, max_value=2100, value=0, step=1, key="filter_v")
-
-                        # Check required columns
-                        required_cols = ["Tabel", "No", "Key", "Parent", "Label"]
-                        missing_cols = [c for c in required_cols if c not in dictionary.columns]
-                        if missing_cols:
-                            st.error(f"Kolom berikut tidak ditemukan di Dictionary: {missing_cols}. Pastikan Dictionary memiliki kolom Key, Parent, dan Rule_group.")
-                        else:
-                            with st.spinner("Building vertical rules & checking..."):
-                                v_rules = build_vertical_rules(dictionary)
-
-                                if v_rules.empty:
-                                    st.warning("Tidak ada vertical rules yang bisa di-generate dari Dictionary.")
-                                else:
-                                    # Normalize No for matching
-                                    df_v = df_selected.copy()
-                                    df_v["No"] = df_v["No"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
-
-                                    hasil_v = vertical_check(df_v, v_rules, tolerance=tolerance_v)
-
-                                    if filter_tahun_v > 0 and not hasil_v.empty:
-                                        hasil_v["Tahun_num"] = pd.to_numeric(hasil_v["Tahun"], errors="coerce")
-                                        hasil_v = hasil_v[hasil_v["Tahun_num"] >= filter_tahun_v].drop(columns=["Tahun_num"])
-
-                                    if not hasil_v.empty:
-                                        hasil_v_selisih = hasil_v[hasil_v["Status"] == "SELISIH"].copy()
-                                        hasil_v_ok      = hasil_v[hasil_v["Status"] == "OK"].copy()
-
-                                        m_col1, m_col2, m_col3 = st.columns(3)
-                                        m_col1.metric("Total Dicek", f"{len(hasil_v):,}")
-                                        m_col2.metric("Total OK", f"{len(hasil_v_ok):,}")
-                                        m_col3.metric("Total Selisih", f"{len(hasil_v_selisih):,}")
-
-                                        v_tab1, v_tab2, v_tab3, v_tab4 = st.tabs(["Summary", "Selisih Only", "OK Only", "Rules"])
-                                        with v_tab1:
-                                            st.dataframe(hasil_v, use_container_width=True)
-                                        with v_tab2:
-                                            if not hasil_v_selisih.empty:
-                                                st.dataframe(hasil_v_selisih, use_container_width=True)
-                                            else:
-                                                st.success("Tidak ada data dengan status SELISIH! 🎉")
-                                        with v_tab3:
-                                            st.dataframe(hasil_v_ok, use_container_width=True)
-                                        with v_tab4:
-                                            st.dataframe(v_rules, use_container_width=True)
-
-                                        # Download
-                                        output = BytesIO()
-                                        with pd.ExcelWriter(output, engine="openpyxl") as writer:
-                                            from openpyxl.styles import Font
-                                            hasil_v.to_excel(writer, sheet_name="Summary", index=False)
-                                            hasil_v_selisih.to_excel(writer, sheet_name="Selisih Only", index=False)
-                                            hasil_v_ok.to_excel(writer, sheet_name="OK Only", index=False)
-                                            v_rules.to_excel(writer, sheet_name="Rules", index=False)
-                                            for sn in ["Summary", "Selisih Only", "OK Only"]:
-                                                ws = writer.sheets[sn]
-                                                for cell in ws[1]:
-                                                    cell.font = Font(bold=True)
-
-                                        WIB = pytz.timezone('Asia/Jakarta')
-                                        tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
-                                        st.download_button(
-                                            label="📥 Download Hasil Vertical Check (Excel)",
-                                            data=output.getvalue(),
-                                            file_name=f"Hasil_Vertical_Check_{tanggal}.xlsx",
-                                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                                        )
-                                    else:
-                                        st.info("Tidak ada baris data yang cocok dengan Vertical Check rules.")
-                    except Exception as e:
-                        st.error(f"Terjadi kesalahan saat memproses data: {e}")
-
-            # =================================================================
-            # KEWAJARAN CHECK
-            # =================================================================
-            else:
-                st.subheader("📈 Consistency / Kewajaran Check")
-
-                # Expandable Rules Config manager
-                with st.expander("🛠️ Manage Rules Config", expanded=False):
-                    st.write("### Daftar Rules Aktif")
-
-                    edited_rules = st.data_editor(
-                        st.session_state.rules_df,
-                        num_rows="dynamic",
-                        use_container_width=True,
-                        key="rules_data_editor"
-                    )
-
-                    if st.button("Update Rules"):
-                        st.session_state.rules_df = edited_rules.reset_index(drop=True)
-                        st.success("Daftar rules berhasil diupdate!")
-
-                    st.write("---")
-                    st.write("### Tambah Rule Baru")
-                    with st.form("new_rule_form", clear_on_submit=True):
-                        col_r1, col_r2 = st.columns(2)
-                        with col_r1:
-                            new_name = st.text_input("Nama Rule:")
-                            new_tabel_sel = st.multiselect("Pilih Tabel untuk rule ini:", options=tabel_tersedia, default=tabel_tersedia)
-                            min_years = st.number_input("Minimum tahun data (min_years):", min_value=1, max_value=20, value=5)
-                            filter_tahun = st.number_input("Filter output mulai tahun:", min_value=2000, max_value=2100, value=2015)
-                        with col_r2:
-                            metode_opt = st.selectbox("Pilih Metode:", ["Z-Score", "Modified Z-Score", "Bollinger Bands", "STL", "IQR"])
-                            check_types = st.multiselect("Check Type:", options=["YoY", "MoM", "QoQ"], default=["YoY", "MoM", "QoQ"])
-
-                            z_thresh = 2.5; mod_z_thresh = 3.5; percentile = 95
-                            auto_thresh = False; window = 4; n_std = 2.0; multiplier = 1.5
-
-                            if metode_opt in ["Z-Score", "Modified Z-Score", "STL"]:
-                                thresh_type = st.radio("Threshold Type:", ["Manual", "Distribusi (Quantile)"], horizontal=True)
-                                auto_thresh = (thresh_type == "Distribusi (Quantile)")
-                                if auto_thresh:
-                                    percentile = st.number_input("Percentile (cth. 95):", min_value=50, max_value=100, value=95)
-                                else:
-                                    if metode_opt in ["Z-Score", "STL"]:
-                                        z_thresh = st.number_input("Z-score Threshold:", min_value=0.1, max_value=10.0, value=2.5)
-                                    else:
-                                        mod_z_thresh = st.number_input("Modified Z-Score Threshold:", min_value=0.1, max_value=10.0, value=3.5)
-                            elif metode_opt == "Bollinger Bands":
-                                window = st.number_input("BB Window Size:", min_value=2, max_value=24, value=4)
-                                n_std = st.number_input("BB n_std:", min_value=0.5, max_value=5.0, value=2.0)
-                            elif metode_opt == "IQR":
-                                multiplier = st.number_input("IQR Multiplier:", min_value=0.5, max_value=5.0, value=1.5)
-
-                        submit_rule = st.form_submit_button("Simpan Rule Baru")
-                        if submit_rule:
-                            if not new_name.strip():
-                                st.error("Nama Rule tidak boleh kosong.")
+                            if hasil_all.empty:
+                                st.info("Tidak ada baris data yang cocok dengan Horizontal Check rules.")
                             else:
-                                params = {}
-                                if metode_opt == "Z-Score":
-                                    params = {"check_types": str(check_types), "z_thresh": z_thresh, "auto_thresh": auto_thresh}
-                                    if auto_thresh:
-                                        params["percentile"] = percentile
-                                elif metode_opt == "Modified Z-Score":
-                                    params = {"check_types": str(check_types), "mod_z_thresh": mod_z_thresh, "auto_thresh": auto_thresh}
-                                    if auto_thresh:
-                                        params["percentile"] = percentile
-                                elif metode_opt == "Bollinger Bands":
-                                    params = {"check_types": str(check_types), "window": window, "n_std": n_std}
-                                elif metode_opt == "STL":
-                                    params = {"z_thresh": z_thresh, "auto_thresh": auto_thresh, "min_periods": 16}
-                                    if auto_thresh:
-                                        params["percentile"] = percentile
-                                elif metode_opt == "IQR":
-                                    params = {"check_types": str(check_types), "multiplier": multiplier}
+                                for tbl in selected_tabel:
+                                    st.markdown(f"### Hasil: Tabel {tbl}")
+                                    hasil = hasil_all[hasil_all["Tabel"] == tbl].copy()
+                                    if hasil.empty:
+                                        st.write("Tidak ada hasil untuk tabel ini.")
+                                        st.markdown("---")
+                                        continue
+                                    
+                                    # Convert No_Tabel to numeric for sorting
+                                    hasil["No_Tabel"] = pd.to_numeric(hasil["No_Tabel"], errors="coerce")
+                                    hasil = hasil.sort_values(["No_Tabel", "Tahun"]).reset_index(drop=True)
+                                    # Convert back to string to remove decimals if any
+                                    hasil["No_Tabel"] = hasil["No_Tabel"].astype(str).str.replace(r"\.0$", "", regex=True)
 
-                                formula = build_formula_string(metode_opt, params)
-                                new_row = {
-                                    "No": len(st.session_state.rules_df) + 1,
-                                    "Nama Rule": new_name,
-                                    "Tabel": str(new_tabel_sel),
-                                    "Metode": metode_opt,
-                                    "Parameter": formula,
-                                    "Min Years": min_years,
-                                    "Filter Tahun": filter_tahun,
-                                }
-                                st.session_state.rules_df = pd.concat([st.session_state.rules_df, pd.DataFrame([new_row])], ignore_index=True)
-                                st.success(f"✓ Rule '{new_name}' berhasil ditambahkan!")
-                                st.rerun()
+                                    hasil_selisih = hasil[hasil["Status"] == "SELISIH"].copy()
+                                    hasil_ok = hasil[hasil["Status"] == "OK"].copy()
 
-                    # Download Rules
-                    if not st.session_state.rules_df.empty:
-                        rules_io = BytesIO()
-                        st.session_state.rules_df.to_excel(rules_io, index=False)
-                        st.download_button(
-                            label="📥 Download Rules Config (.xlsx)",
-                            data=rules_io.getvalue(),
-                            file_name="rules_config.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                    m_col1, m_col2, m_col3 = st.columns(3)
+                                    m_col1.metric("Total Dicek", f"{len(hasil):,}")
+                                    m_col2.metric("Total OK", f"{len(hasil_ok):,}")
+                                    m_col3.metric("Total Selisih", f"{len(hasil_selisih):,}")
+
+                                    view_tab1, view_tab2, view_tab3 = st.tabs(["Summary", "Selisih Only", "OK Only"])
+                                    with view_tab1:
+                                        st.dataframe(format_df(hasil, numeric_cols), use_container_width=True)
+                                    with view_tab2:
+                                        if not hasil_selisih.empty:
+                                            st.dataframe(format_df(hasil_selisih.drop(columns=["Status"], errors="ignore"), numeric_cols), use_container_width=True)
+                                        else:
+                                            st.success("Tidak ada data dengan status SELISIH! 🎉")
+                                    with view_tab3:
+                                        if not hasil_ok.empty:
+                                            st.dataframe(format_df(hasil_ok.drop(columns=["Status"], errors="ignore"), numeric_cols), use_container_width=True)
+                                        else:
+                                            st.info("Tidak ada data dengan status OK.")
+
+                                    # Download button for this table
+                                    WIB = pytz.timezone('Asia/Jakarta')
+                                    tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
+                                    st.download_button(
+                                        label=f"📥 Download Hasil {tbl} (Excel)",
+                                        data=get_excel_download(hasil, hasil_selisih, hasil_ok, numeric_cols),
+                                        file_name=f"Horizontal_Check_{tbl}_{tanggal}.xlsx",
+                                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        key=f"dl_horiz_{tbl}"
+                                    )
+                                    st.markdown("---")
+                                    
+                        except Exception as e:
+                            st.error(f"Terjadi kesalahan saat memproses data: {e}")
+
+                # =================================================================
+                # CROSS-INDICATOR CHECK
+                # =================================================================
+                elif jenis_check == "Cross-Indicator Check":
+                    st.subheader("🔗 Cross-Indicator Check")
+                    st.write("Memeriksa konsistensi antar indikator (Spc) menggunakan formula dari Dictionary.")
+
+                    if ref_master_file is None:
+                        st.warning("⚠️ Harap upload file Dictionary di panel kiri untuk menjalankan Cross-Indicator Check.")
+                    else:
+                        try:
+                            ref_master_file.seek(0)
+                            dictionary = pd.read_excel(ref_master_file, sheet_name="Dictionary")
+
+                            dictionary["No"] = pd.to_numeric(dictionary["No"], errors='coerce').astype(pd.Int64Dtype())
+                            
+                            ccol1, ccol2 = st.columns(2)
+                            with ccol1:
+                                tolerance_c = st.number_input("Toleransi Selisih:", min_value=0.0, max_value=100.0, value=0.01, step=0.01)
+                            with ccol2:
+                                filter_tahun_c = st.number_input("Filter mulai tahun (0 = semua):", min_value=0, max_value=2100, value=0, step=1)
+
+                            with st.spinner("Calculating cross-indicator checks..."):
+                                df_check_norm = df_selected.copy()
+                                df_check_norm["No"]    = df_check_norm["No"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+                                df_check_norm["Tahun"] = pd.to_numeric(df_check_norm["Tahun"], errors="coerce")
+                                df_check_norm = df_check_norm[df_check_norm["No"] != "<NA>"]
+
+                                if filter_tahun_c > 0:
+                                    df_check_norm = df_check_norm[df_check_norm["Tahun"] >= filter_tahun_c]
+                                    
+                                hasil_all = derived_check(df_check_norm, dictionary, tolerance=tolerance_c)
+                                numeric_cols = ["Nilai_Asli", "Nilai_Check", "Diff"]
+                                
+                            if hasil_all.empty:
+                                st.info("Tidak ada baris data yang cocok dengan Cross-Indicator Check rules (Spc).")
+                            else:
+                                for tbl in selected_tabel:
+                                    st.markdown(f"### Hasil: Tabel {tbl}")
+                                    hasil = hasil_all[hasil_all["Tabel"] == tbl].copy()
+                                    if hasil.empty:
+                                        st.write("Tidak ada hasil untuk tabel ini.")
+                                        st.markdown("---")
+                                        continue
+
+                                    hasil["No_Tabel"] = pd.to_numeric(hasil["No_Tabel"], errors="coerce")
+                                    hasil = hasil.sort_values(["No_Tabel", "Tahun"]).reset_index(drop=True)
+                                    hasil["No_Tabel"] = hasil["No_Tabel"].astype(str).str.replace(r"\.0$", "", regex=True)
+
+                                    hasil_selisih = hasil[hasil["Status"] == "SELISIH"].copy()
+                                    hasil_ok      = hasil[hasil["Status"] == "OK"].copy()
+
+                                    d_col1, d_col2, d_col3 = st.columns(3)
+                                    d_col1.metric("Total Dicek", f"{len(hasil):,}")
+                                    d_col2.metric("Total OK", f"{len(hasil_ok):,}")
+                                    d_col3.metric("Total Selisih", f"{len(hasil_selisih):,}")
+
+                                    d_tab1, d_tab2, d_tab3 = st.tabs(["Summary", "Selisih Only", "OK Only"])
+                                    with d_tab1:
+                                        st.dataframe(format_df(hasil, numeric_cols), use_container_width=True)
+                                    with d_tab2:
+                                        if not hasil_selisih.empty:
+                                            st.dataframe(format_df(hasil_selisih.drop(columns=["Status"], errors="ignore"), numeric_cols), use_container_width=True)
+                                        else:
+                                            st.success("Tidak ada derived indicator SELISIH! 🎉")
+                                    with d_tab3:
+                                        if not hasil_ok.empty:
+                                            st.dataframe(format_df(hasil_ok.drop(columns=["Status"], errors="ignore"), numeric_cols), use_container_width=True)
+                                        else:
+                                            st.info("Tidak ada data dengan status OK.")
+                                            
+                                    WIB = pytz.timezone('Asia/Jakarta')
+                                    tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
+                                    st.download_button(
+                                        label=f"📥 Download Hasil {tbl} (Excel)",
+                                        data=get_excel_download(hasil, hasil_selisih, hasil_ok, numeric_cols),
+                                        file_name=f"Cross_Indicator_{tbl}_{tanggal}.xlsx",
+                                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        key=f"dl_cross_{tbl}"
+                                    )
+                                    st.markdown("---")
+                                    
+                        except Exception as e:
+                            st.error(f"Terjadi kesalahan saat memproses data: {e}")
+
+                # =================================================================
+                # VERTICAL CHECK
+                # =================================================================
+                elif jenis_check == "Vertical Check":
+                    st.subheader("📐 Vertical Check")
+                    st.write("Memeriksa kesesuaian antara nilai total dan jumlah seluruh rinciannya.")
+
+                    if ref_master_file is None:
+                        st.warning("⚠️ Harap upload file Dictionary di panel kiri untuk menjalankan Vertical Check.")
+                    else:
+                        try:
+                            ref_master_file.seek(0)
+                            dictionary = pd.read_excel(ref_master_file, sheet_name="Dictionary")
+
+                            vcol1, vcol2 = st.columns(2)
+                            with vcol1:
+                                tolerance_v = st.number_input("Toleransi Selisih:", min_value=0.0, max_value=100.0, value=0.1, step=0.01, key="tol_v")
+                            with vcol2:
+                                filter_tahun_v = st.number_input("Filter mulai tahun (0 = semua):", min_value=0, max_value=2100, value=0, step=1, key="filter_v")
+
+                            required_cols = ["Tabel", "No", "Key", "Parent", "Label"]
+                            missing_cols = [c for c in required_cols if c not in dictionary.columns]
+                            if missing_cols:
+                                st.error(f"Kolom berikut tidak ditemukan di Dictionary: {missing_cols}. Pastikan Dictionary memiliki kolom Key, Parent, dan Rule_group.")
+                            else:
+                                with st.spinner("Building vertical rules & checking..."):
+                                    v_rules = build_vertical_rules(dictionary)
+
+                                    if v_rules.empty:
+                                        st.warning("Tidak ada vertical rules yang bisa di-generate dari Dictionary.")
+                                    else:
+                                        df_v = df_selected.copy()
+                                        df_v["No"] = df_v["No"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+
+                                        hasil_v_all = vertical_check(df_v, v_rules, tolerance=tolerance_v)
+                                        numeric_cols = ["Nilai_Asli", "Nilai_Check", "Diff"]
+
+                                        if filter_tahun_v > 0 and not hasil_v_all.empty:
+                                            hasil_v_all["Tahun_num"] = pd.to_numeric(hasil_v_all["Tahun"], errors="coerce")
+                                            hasil_v_all = hasil_v_all[hasil_v_all["Tahun_num"] >= filter_tahun_v].drop(columns=["Tahun_num"])
+
+                                        if hasil_v_all.empty:
+                                            st.info("Tidak ada baris data yang cocok dengan Vertical Check rules.")
+                                        else:
+                                            for tbl in selected_tabel:
+                                                st.markdown(f"### Hasil: Tabel {tbl}")
+                                                hasil_v = hasil_v_all[hasil_v_all["Tabel"] == tbl].copy()
+                                                if hasil_v.empty:
+                                                    st.write("Tidak ada hasil untuk tabel ini.")
+                                                    st.markdown("---")
+                                                    continue
+                                                
+                                                hasil_v["No_Tabel"] = pd.to_numeric(hasil_v["No_Tabel"], errors="coerce")
+                                                hasil_v = hasil_v.sort_values(["No_Tabel", "Tahun"]).reset_index(drop=True)
+                                                hasil_v["No_Tabel"] = hasil_v["No_Tabel"].astype(str).str.replace(r"\.0$", "", regex=True)
+
+                                                hasil_v_selisih = hasil_v[hasil_v["Status"] == "SELISIH"].copy()
+                                                hasil_v_ok      = hasil_v[hasil_v["Status"] == "OK"].copy()
+
+                                                m_col1, m_col2, m_col3 = st.columns(3)
+                                                m_col1.metric("Total Dicek", f"{len(hasil_v):,}")
+                                                m_col2.metric("Total OK", f"{len(hasil_v_ok):,}")
+                                                m_col3.metric("Total Selisih", f"{len(hasil_v_selisih):,}")
+
+                                                v_tab1, v_tab2, v_tab3 = st.tabs(["Summary", "Selisih Only", "OK Only"])
+                                                with v_tab1:
+                                                    st.dataframe(format_df(hasil_v, numeric_cols), use_container_width=True)
+                                                with v_tab2:
+                                                    if not hasil_v_selisih.empty:
+                                                        st.dataframe(format_df(hasil_v_selisih.drop(columns=["Status"], errors="ignore"), numeric_cols), use_container_width=True)
+                                                    else:
+                                                        st.success("Tidak ada data dengan status SELISIH! 🎉")
+                                                with v_tab3:
+                                                    if not hasil_v_ok.empty:
+                                                        st.dataframe(format_df(hasil_v_ok.drop(columns=["Status"], errors="ignore"), numeric_cols), use_container_width=True)
+                                                    else:
+                                                        st.info("Tidak ada data dengan status OK.")
+
+                                                # Download per table
+                                                WIB = pytz.timezone('Asia/Jakarta')
+                                                tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
+                                                st.download_button(
+                                                    label=f"📥 Download Hasil {tbl} (Excel)",
+                                                    data=get_excel_download(hasil_v, hasil_v_selisih, hasil_v_ok, numeric_cols),
+                                                    file_name=f"Vertical_Check_{tbl}_{tanggal}.xlsx",
+                                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                                    key=f"dl_vert_{tbl}"
+                                                )
+                                                st.markdown("---")
+                                                
+                        except Exception as e:
+                            st.error(f"Terjadi kesalahan saat memproses data: {e}")
+
+                # =================================================================
+                # KEWAJARAN CHECK
+                # =================================================================
+                else:
+                    st.subheader("📈 Plausibility Check")
+
+                    with st.expander("🛠️ Manage Rules Config", expanded=False):
+                        st.write("### Daftar Rules Aktif")
+
+                        edited_rules = st.data_editor(
+                            st.session_state.rules_df,
+                            num_rows="dynamic",
+                            use_container_width=True,
+                            key="rules_data_editor"
                         )
 
-                # Run QA section
-                st.write("---")
-                if st.session_state.rules_df.empty:
-                    st.info("Belum ada rules yang didefinisikan. Tambah rule di bagian atas untuk memulai.")
-                else:
-                    active_rules = st.multiselect(
-                        "Pilih Rule yang akan dijalankan:",
-                        options=st.session_state.rules_df["No"].tolist(),
-                        default=st.session_state.rules_df["No"].tolist(),
-                        format_func=lambda x: f"#{x}: {st.session_state.rules_df.loc[st.session_state.rules_df['No'] == x, 'Nama Rule'].values[0]} ({st.session_state.rules_df.loc[st.session_state.rules_df['No'] == x, 'Metode'].values[0]})"
-                    )
+                        if st.button("Update Rules"):
+                            st.session_state.rules_df = edited_rules.reset_index(drop=True)
+                            st.success("Daftar rules berhasil diupdate!")
 
-                    if st.button("▶ Run Consistency Check"):
-                        all_results = []
-                        rules_to_run = st.session_state.rules_df[st.session_state.rules_df["No"].isin(active_rules)]
+                        st.write("---")
+                        st.write("### Tambah Rule Baru")
+                        with st.form("new_rule_form", clear_on_submit=True):
+                            col_r1, col_r2 = st.columns(2)
+                            with col_r1:
+                                new_name = st.text_input("Nama Rule:")
+                                new_tabel_sel = st.multiselect("Pilih Tabel untuk rule ini:", options=tabel_tersedia, default=tabel_tersedia)
+                                min_years = st.number_input("Minimum tahun data (min_years):", min_value=1, max_value=20, value=5)
+                                filter_tahun = st.number_input("Filter output mulai tahun:", min_value=2000, max_value=2100, value=2015)
+                            with col_r2:
+                                metode_opt = st.selectbox("Pilih Metode:", ["Z-Score", "Modified Z-Score", "Bollinger Bands", "STL", "IQR"])
+                                check_types = st.multiselect("Check Type:", options=["YoY", "MoM", "QoQ"], default=["YoY", "MoM", "QoQ"])
 
-                        with st.spinner("Running consistency rules..."):
-                            for _, rule in rules_to_run.iterrows():
-                                params = parse_params(rule["Parameter"])
-                                min_years_val = int(rule["Min Years"])
-                                filter_thn = int(rule["Filter Tahun"])
+                                z_thresh = 2.5; mod_z_thresh = 3.5; percentile = 95
+                                auto_thresh = False; window = 4; n_std = 2.0; multiplier = 1.5
 
-                                tabel_rule = eval(rule["Tabel"]) if str(rule["Tabel"]).startswith("[") else [rule["Tabel"]]
-                                df_rule = df_selected[df_selected["Tabel"].isin(tabel_rule)].copy()
+                                if metode_opt in ["Z-Score", "Modified Z-Score", "STL"]:
+                                    thresh_type = st.radio("Threshold Type:", ["Manual", "Distribusi (Quantile)"], horizontal=True)
+                                    auto_thresh = (thresh_type == "Distribusi (Quantile)")
+                                    if auto_thresh:
+                                        percentile = st.number_input("Percentile (cth. 95):", min_value=50, max_value=100, value=95)
+                                    else:
+                                        if metode_opt in ["Z-Score", "STL"]:
+                                            z_thresh = st.number_input("Z-score Threshold:", min_value=0.1, max_value=10.0, value=2.5)
+                                        else:
+                                            mod_z_thresh = st.number_input("Modified Z-Score Threshold:", min_value=0.1, max_value=10.0, value=3.5)
+                                elif metode_opt == "Bollinger Bands":
+                                    window = st.number_input("BB Window Size:", min_value=2, max_value=24, value=4)
+                                    n_std = st.number_input("BB n_std:", min_value=0.5, max_value=5.0, value=2.0)
+                                elif metode_opt == "IQR":
+                                    multiplier = st.number_input("IQR Multiplier:", min_value=0.5, max_value=5.0, value=1.5)
 
-                                result = pd.DataFrame()
-                                if rule["Metode"] == "Z-Score":
-                                    result = compute_growth_rates(df_rule, check_types=params.get("check_types", ["YoY","MoM","QoQ"]),
-                                        z_thresh=params.get("z_thresh", 2.5), auto_thresh=params.get("auto_thresh", False),
-                                        percentile=params.get("percentile", 95), min_years=min_years_val)
-                                elif rule["Metode"] == "Modified Z-Score":
-                                    result = compute_modified_zscore(df_rule, check_types=params.get("check_types", ["YoY","MoM","QoQ"]),
-                                        mod_z_thresh=params.get("mod_z_thresh", 3.5), auto_thresh=params.get("auto_thresh", False),
-                                        percentile=params.get("percentile", 95), min_years=min_years_val)
-                                elif rule["Metode"] == "Bollinger Bands":
-                                    result = compute_bollinger_bands(df_rule, check_types=params.get("check_types", ["YoY","MoM","QoQ"]),
-                                        window=params.get("window", 4), n_std=params.get("n_std", 2.0), min_years=min_years_val)
-                                elif rule["Metode"] == "STL":
-                                    result = compute_stl(df_rule, z_thresh=params.get("z_thresh", 2.5),
-                                        auto_thresh=params.get("auto_thresh", False), percentile=params.get("percentile", 95),
-                                        min_periods=params.get("min_periods", 16))
-                                elif rule["Metode"] == "IQR":
-                                    result = compute_iqr(df_rule, check_types=params.get("check_types", ["YoY","MoM","QoQ"]),
-                                        multiplier=params.get("multiplier", 1.5), min_years=min_years_val)
-
-                                if not result.empty:
-                                    result = result[result["Tahun"] >= filter_thn].copy()
-                                    result["Status"] = result["Flag"].map({True: "FLAG", False: "OK"})
-                                    result["Nama Rule"] = rule["Nama Rule"]
-                                    result["Rule No"] = int(rule["No"])
-                                    all_results.append(result)
-
-                        if all_results:
-                            final_results = pd.concat(all_results, ignore_index=True)
-                            flagged_only = final_results[final_results["Status"] == "FLAG"]
-                            st.success(f"✓ Selesai! Total records: {len(final_results):,}. Flagged: {len(flagged_only):,}")
-
-                            f_col1, f_col2 = st.columns(2)
-                            f_col1.metric("Flagged Records", f"{len(flagged_only):,}")
-                            f_col2.metric("OK Records", f"{len(final_results) - len(flagged_only):,}")
-
-                            res_tab1, res_tab2 = st.tabs(["Flagged Only", "All Results"])
-                            with res_tab1:
-                                if not flagged_only.empty:
-                                    st.dataframe(flagged_only, use_container_width=True)
+                            submit_rule = st.form_submit_button("Simpan Rule Baru")
+                            if submit_rule:
+                                if not new_name.strip():
+                                    st.error("Nama Rule tidak boleh kosong.")
                                 else:
-                                    st.success("Tidak ada Flagged records! 🎉")
-                            with res_tab2:
-                                st.dataframe(final_results, use_container_width=True)
+                                    params = {}
+                                    if metode_opt == "Z-Score":
+                                        params = {"check_types": str(check_types), "z_thresh": z_thresh, "auto_thresh": auto_thresh}
+                                        if auto_thresh:
+                                            params["percentile"] = percentile
+                                    elif metode_opt == "Modified Z-Score":
+                                        params = {"check_types": str(check_types), "mod_z_thresh": mod_z_thresh, "auto_thresh": auto_thresh}
+                                        if auto_thresh:
+                                            params["percentile"] = percentile
+                                    elif metode_opt == "Bollinger Bands":
+                                        params = {"check_types": str(check_types), "window": window, "n_std": n_std}
+                                    elif metode_opt == "STL":
+                                        params = {"z_thresh": z_thresh, "auto_thresh": auto_thresh, "min_periods": 16}
+                                        if auto_thresh:
+                                            params["percentile"] = percentile
+                                    elif metode_opt == "IQR":
+                                        params = {"check_types": str(check_types), "multiplier": multiplier}
 
-                            # Export
-                            output = BytesIO()
-                            WIB = pytz.timezone('Asia/Jakarta')
-                            tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
-                            with pd.ExcelWriter(output, engine="openpyxl") as writer:
-                                summary_rows = []
-                                for rule_no in active_rules:
-                                    sub = final_results[final_results["Rule No"] == rule_no]
-                                    if sub.empty:
-                                        continue
-                                    summary_rows.append({
-                                        "Rule No": rule_no, "Nama Rule": sub["Nama Rule"].iloc[0],
-                                        "Metode": sub["Metode"].iloc[0], "Total Dicek": len(sub),
-                                        "Total FLAG": sub["Status"].eq("FLAG").sum(),
-                                        "Total OK": sub["Status"].eq("OK").sum(),
-                                    })
-                                pd.DataFrame(summary_rows).to_excel(writer, sheet_name="Summary", index=False)
-                                st.session_state.rules_df.to_excel(writer, sheet_name="Rules Config", index=False)
-                                for rule_no in active_rules:
-                                    sub = final_results[final_results["Rule No"] == rule_no]
-                                    if sub.empty:
-                                        continue
-                                    rule_name = sub["Nama Rule"].iloc[0]
-                                    sn = f"R{rule_no}_{rule_name}"[:31]
-                                    sub.to_excel(writer, sheet_name=sn, index=False)
-                                    flagged = sub[sub["Status"] == "FLAG"]
-                                    if not flagged.empty:
-                                        sf = f"R{rule_no}_FLAG"[:31]
-                                        flagged.to_excel(writer, sheet_name=sf, index=False)
+                                    formula = build_formula_string(metode_opt, params)
+                                    new_row = {
+                                        "No": len(st.session_state.rules_df) + 1,
+                                        "Nama Rule": new_name,
+                                        "Tabel": str(new_tabel_sel),
+                                        "Metode": metode_opt,
+                                        "Parameter": formula,
+                                        "Min Years": min_years,
+                                        "Filter Tahun": filter_tahun,
+                                    }
+                                    st.session_state.rules_df = pd.concat([st.session_state.rules_df, pd.DataFrame([new_row])], ignore_index=True)
+                                    st.success(f"✓ Rule '{new_name}' berhasil ditambahkan!")
+                                    st.rerun()
 
+                        if not st.session_state.rules_df.empty:
+                            rules_io = BytesIO()
+                            st.session_state.rules_df.to_excel(rules_io, index=False)
                             st.download_button(
-                                label="📥 Download Laporan Kewajaran (Excel)",
-                                data=output.getvalue(),
-                                file_name=f"hasil_qa_kewajaran_{tanggal}.xlsx",
+                                label="📥 Download Rules Config (.xlsx)",
+                                data=rules_io.getvalue(),
+                                file_name="rules_config.xlsx",
                                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                             )
-                        else:
-                            st.warning("Tidak ada hasil yang dihasilkan dari rule yang dipilih.")
-        else:
-            st.warning("Tidak ada data yang valid untuk diproses dari file yang diupload.")
+
+                    st.write("---")
+                    if st.session_state.rules_df.empty:
+                        st.info("Belum ada rules yang didefinisikan. Tambah rule di bagian atas untuk memulai.")
+                    else:
+                        active_rules = st.multiselect(
+                            "Pilih Rule yang akan dijalankan:",
+                            options=st.session_state.rules_df["No"].tolist(),
+                            default=st.session_state.rules_df["No"].tolist(),
+                            format_func=lambda x: f"#{x}: {st.session_state.rules_df.loc[st.session_state.rules_df['No'] == x, 'Nama Rule'].values[0]} ({st.session_state.rules_df.loc[st.session_state.rules_df['No'] == x, 'Metode'].values[0]})"
+                        )
+
+                        if st.button("▶ Run Plausibility Check"):
+                            all_results = []
+                            rules_to_run = st.session_state.rules_df[st.session_state.rules_df["No"].isin(active_rules)]
+
+                            with st.spinner("Running plausibility rules..."):
+                                for _, rule in rules_to_run.iterrows():
+                                    params = parse_params(rule["Parameter"])
+                                    min_years_val = int(rule["Min Years"])
+                                    filter_thn = int(rule["Filter Tahun"])
+
+                                    tabel_rule = eval(rule["Tabel"]) if str(rule["Tabel"]).startswith("[") else [rule["Tabel"]]
+                                    df_rule = df_selected[df_selected["Tabel"].isin(tabel_rule)].copy()
+
+                                    result = pd.DataFrame()
+                                    if rule["Metode"] == "Z-Score":
+                                        result = compute_growth_rates(df_rule, check_types=params.get("check_types", ["YoY","MoM","QoQ"]),
+                                            z_thresh=params.get("z_thresh", 2.5), auto_thresh=params.get("auto_thresh", False),
+                                            percentile=params.get("percentile", 95), min_years=min_years_val)
+                                    elif rule["Metode"] == "Modified Z-Score":
+                                        result = compute_modified_zscore(df_rule, check_types=params.get("check_types", ["YoY","MoM","QoQ"]),
+                                            mod_z_thresh=params.get("mod_z_thresh", 3.5), auto_thresh=params.get("auto_thresh", False),
+                                            percentile=params.get("percentile", 95), min_years=min_years_val)
+                                    elif rule["Metode"] == "Bollinger Bands":
+                                        result = compute_bollinger_bands(df_rule, check_types=params.get("check_types", ["YoY","MoM","QoQ"]),
+                                            window=params.get("window", 4), n_std=params.get("n_std", 2.0), min_years=min_years_val)
+                                    elif rule["Metode"] == "STL":
+                                        result = compute_stl(df_rule, z_thresh=params.get("z_thresh", 2.5),
+                                            auto_thresh=params.get("auto_thresh", False), percentile=params.get("percentile", 95),
+                                            min_periods=params.get("min_periods", 16))
+                                    elif rule["Metode"] == "IQR":
+                                        result = compute_iqr(df_rule, check_types=params.get("check_types", ["YoY","MoM","QoQ"]),
+                                            multiplier=params.get("multiplier", 1.5), min_years=min_years_val)
+
+                                    if not result.empty:
+                                        result = result[result["Tahun"] >= filter_thn].copy()
+                                        result["Status"] = result["Flag"].map({True: "FLAG", False: "OK"})
+                                        result["Nama Rule"] = rule["Nama Rule"]
+                                        result["Rule No"] = int(rule["No"])
+                                        all_results.append(result)
+
+                            if all_results:
+                                final_results = pd.concat(all_results, ignore_index=True)
+                                flagged_only = final_results[final_results["Status"] == "FLAG"]
+                                st.success(f"✓ Selesai! Total records: {len(final_results):,}. Flagged: {len(flagged_only):,}")
+
+                                f_col1, f_col2 = st.columns(2)
+                                f_col1.metric("Flagged Records", f"{len(flagged_only):,}")
+                                f_col2.metric("OK Records", f"{len(final_results) - len(flagged_only):,}")
+
+                                numeric_cols_plaus = ["Nilai_Curr", "Nilai_Prev"]
+                                res_tab1, res_tab2 = st.tabs(["Flagged Only", "All Results"])
+                                with res_tab1:
+                                    if not flagged_only.empty:
+                                        st.dataframe(format_df(flagged_only, numeric_cols_plaus), use_container_width=True)
+                                    else:
+                                        st.success("Tidak ada Flagged records! 🎉")
+                                with res_tab2:
+                                    st.dataframe(format_df(final_results, numeric_cols_plaus), use_container_width=True)
+
+                                output = BytesIO()
+                                WIB = pytz.timezone('Asia/Jakarta')
+                                tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
+                                with pd.ExcelWriter(output, engine="openpyxl") as writer:
+                                    summary_rows = []
+                                    for rule_no in active_rules:
+                                        sub = final_results[final_results["Rule No"] == rule_no]
+                                        if sub.empty: continue
+                                        summary_rows.append({
+                                            "Rule No": rule_no, "Nama Rule": sub["Nama Rule"].iloc[0],
+                                            "Metode": sub["Metode"].iloc[0], "Total Dicek": len(sub),
+                                            "Total FLAG": sub["Status"].eq("FLAG").sum(),
+                                            "Total OK": sub["Status"].eq("OK").sum(),
+                                        })
+                                    pd.DataFrame(summary_rows).to_excel(writer, sheet_name="Summary", index=False)
+                                    st.session_state.rules_df.to_excel(writer, sheet_name="Rules Config", index=False)
+                                    for rule_no in active_rules:
+                                        sub = final_results[final_results["Rule No"] == rule_no]
+                                        if sub.empty: continue
+                                        rule_name = sub["Nama Rule"].iloc[0]
+                                        sn = f"R{rule_no}_{rule_name}"[:31]
+                                        sub.to_excel(writer, sheet_name=sn, index=False)
+                                        flagged = sub[sub["Status"] == "FLAG"]
+                                        if not flagged.empty:
+                                            sf = f"R{rule_no}_FLAG"[:31]
+                                            flagged.to_excel(writer, sheet_name=sf, index=False)
+
+                                st.download_button(
+                                    label="📥 Download Laporan Plausibility (Excel)",
+                                    data=output.getvalue(),
+                                    file_name=f"hasil_qa_plausibility_{tanggal}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                )
+                            else:
+                                st.warning("Tidak ada hasil yang dihasilkan dari rule yang dipilih.")
