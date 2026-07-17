@@ -905,11 +905,14 @@ else:
             with col2:
                 jenis_check = st.selectbox(
                     "Pilih Jenis Pengecekan:",
-                    options=["Horizontal Check", "Cross-Indicator Check", "Vertical Check", "Plausibility Check"]
+                    options=["Choose options", "Horizontal Check", "Cross-Indicator Check", "Vertical Check", "Plausibility Check"],
+                    index=0
                 )
 
             if not selected_tabel:
                 st.info("Pilih minimal satu tabel untuk melihat hasil pengecekan.")
+            elif jenis_check == "Choose options":
+                st.info("Silakan pilih Jenis Pengecekan di dropdown atas.")
             else:
                 df_selected = all_long_df[all_long_df["Tabel"].isin(selected_tabel)].copy()
 
@@ -959,6 +962,18 @@ else:
                             if hasil_all.empty:
                                 st.info("Tidak ada baris data yang cocok dengan Horizontal Check rules.")
                             else:
+                                WIB = pytz.timezone('Asia/Jakarta')
+                                tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
+                                
+                                st.download_button(
+                                    label="📥 Download ALL Tabel (Excel)",
+                                    data=get_excel_download(hasil_all, hasil_all[hasil_all["Status"]=="SELISIH"], hasil_all[hasil_all["Status"]=="OK"], numeric_cols),
+                                    file_name=f"Horizontal_Check_ALL_{tanggal}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    key="dl_horiz_all"
+                                )
+                                st.markdown("---")
+
                                 for tbl in selected_tabel:
                                     st.markdown(f"### Hasil: Tabel {tbl}")
                                     hasil = hasil_all[hasil_all["Tabel"] == tbl].copy()
@@ -1047,6 +1062,18 @@ else:
                             if hasil_all.empty:
                                 st.info("Tidak ada baris data yang cocok dengan Cross-Indicator Check rules (Spc).")
                             else:
+                                WIB = pytz.timezone('Asia/Jakarta')
+                                tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
+                                
+                                st.download_button(
+                                    label="📥 Download ALL Tabel (Excel)",
+                                    data=get_excel_download(hasil_all, hasil_all[hasil_all["Status"]=="SELISIH"], hasil_all[hasil_all["Status"]=="OK"], numeric_cols),
+                                    file_name=f"Cross_Indicator_ALL_{tanggal}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    key="dl_cross_all"
+                                )
+                                st.markdown("---")
+
                                 for tbl in selected_tabel:
                                     st.markdown(f"### Hasil: Tabel {tbl}")
                                     hasil = hasil_all[hasil_all["Tabel"] == tbl].copy()
@@ -1139,6 +1166,18 @@ else:
                                         if hasil_v_all.empty:
                                             st.info("Tidak ada baris data yang cocok dengan Vertical Check rules.")
                                         else:
+                                            WIB = pytz.timezone('Asia/Jakarta')
+                                            tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
+                                            
+                                            st.download_button(
+                                                label="📥 Download ALL Tabel (Excel)",
+                                                data=get_excel_download(hasil_v_all, hasil_v_all[hasil_v_all["Status"]=="SELISIH"], hasil_v_all[hasil_v_all["Status"]=="OK"], numeric_cols),
+                                                file_name=f"Vertical_Check_ALL_{tanggal}.xlsx",
+                                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                                key="dl_vert_all"
+                                            )
+                                            st.markdown("---")
+
                                             for tbl in selected_tabel:
                                                 st.markdown(f"### Hasil: Tabel {tbl}")
                                                 hasil_v = hasil_v_all[hasil_v_all["Tabel"] == tbl].copy()
@@ -1210,59 +1249,68 @@ else:
 
                         st.write("---")
                         st.write("### Tambah Rule Baru")
-                        with st.form("new_rule_form", clear_on_submit=True):
+                        with st.container():
                             col_r1, col_r2 = st.columns(2)
                             with col_r1:
                                 new_name = st.text_input("Nama Rule:")
                                 new_tabel_sel = st.multiselect("Pilih Tabel untuk rule ini:", options=tabel_tersedia, default=tabel_tersedia)
-                                min_years = st.number_input("Minimum tahun data (min_years):", min_value=1, max_value=20, value=5)
-                                filter_tahun = st.number_input("Filter output mulai tahun:", min_value=2000, max_value=2100, value=2015)
+                                min_years = st.number_input("Panjang data historis minimal (tahun):", min_value=1, max_value=20, value=5, help="Rekomendasi: 5")
+                                filter_tahun = st.number_input("Filter tahun:", min_value=2000, max_value=2100, value=2015)
                             with col_r2:
-                                metode_opt = st.selectbox("Pilih Metode:", ["Z-Score", "Modified Z-Score", "Bollinger Bands", "STL", "IQR"])
-                                check_types = st.multiselect("Check Type:", options=["YoY", "MoM", "QoQ"], default=["YoY", "MoM", "QoQ"])
+                                metode_opt = st.selectbox("Pilih Metode:", ["Choose options", "Z-Score", "Modified Z-Score", "Bollinger Bands", "STL", "IQR"], index=0)
+                                
+                                params = {}
+                                ready_to_save = False
 
-                                z_thresh = 2.5; mod_z_thresh = 3.5; percentile = 95
-                                auto_thresh = False; window = 4; n_std = 2.0; multiplier = 1.5
-
-                                if metode_opt in ["Z-Score", "Modified Z-Score", "STL"]:
-                                    thresh_type = st.radio("Threshold Type:", ["Manual", "Distribusi (Quantile)"], horizontal=True)
-                                    auto_thresh = (thresh_type == "Distribusi (Quantile)")
-                                    if auto_thresh:
-                                        percentile = st.number_input("Percentile (cth. 95):", min_value=50, max_value=100, value=95)
-                                    else:
-                                        if metode_opt in ["Z-Score", "STL"]:
-                                            z_thresh = st.number_input("Z-score Threshold:", min_value=0.1, max_value=10.0, value=2.5)
+                                if metode_opt != "Choose options":
+                                    if metode_opt in ["Z-Score", "Modified Z-Score"]:
+                                        check_types = st.multiselect("Check Type:", options=["YoY", "MoM", "QoQ"], default=["YoY", "MoM", "QoQ"])
+                                        thresh_type = st.radio("Threshold Type:", ["Manual", "Distribusi (Quantile)"], horizontal=True)
+                                        auto_thresh = (thresh_type == "Distribusi (Quantile)")
+                                        
+                                        if auto_thresh:
+                                            percentile = st.number_input("Percentile (rekomendasi 95):", min_value=50.0, max_value=100.0, value=95.0)
+                                            params = {"check_types": str(check_types), "auto_thresh": True, "percentile": percentile}
                                         else:
-                                            mod_z_thresh = st.number_input("Modified Z-Score Threshold:", min_value=0.1, max_value=10.0, value=3.5)
-                                elif metode_opt == "Bollinger Bands":
-                                    window = st.number_input("BB Window Size:", min_value=2, max_value=24, value=4)
-                                    n_std = st.number_input("BB n_std:", min_value=0.5, max_value=5.0, value=2.0)
-                                elif metode_opt == "IQR":
-                                    multiplier = st.number_input("IQR Multiplier:", min_value=0.5, max_value=5.0, value=1.5)
-
-                            submit_rule = st.form_submit_button("Simpan Rule Baru")
-                            if submit_rule:
-                                if not new_name.strip():
-                                    st.error("Nama Rule tidak boleh kosong.")
-                                else:
-                                    params = {}
-                                    if metode_opt == "Z-Score":
-                                        params = {"check_types": str(check_types), "z_thresh": z_thresh, "auto_thresh": auto_thresh}
-                                        if auto_thresh:
-                                            params["percentile"] = percentile
-                                    elif metode_opt == "Modified Z-Score":
-                                        params = {"check_types": str(check_types), "mod_z_thresh": mod_z_thresh, "auto_thresh": auto_thresh}
-                                        if auto_thresh:
-                                            params["percentile"] = percentile
+                                            if metode_opt == "Z-Score":
+                                                z_thresh = st.number_input("Z-score Threshold:", min_value=0.1, max_value=10.0, value=2.5)
+                                                params = {"check_types": str(check_types), "z_thresh": z_thresh, "auto_thresh": False}
+                                            else:
+                                                mod_z_thresh = st.number_input("Modified Z-Score Threshold:", min_value=0.1, max_value=10.0, value=3.5)
+                                                params = {"check_types": str(check_types), "mod_z_thresh": mod_z_thresh, "auto_thresh": False}
+                                        ready_to_save = True
+                                        
                                     elif metode_opt == "Bollinger Bands":
+                                        check_types = st.multiselect("Check Type:", options=["YoY", "MoM", "QoQ"], default=["YoY", "MoM", "QoQ"])
+                                        window = st.number_input("Window size (rekomendasi 4 untuk quarterly, 12 untuk monthly):", min_value=2, max_value=24, value=4)
+                                        n_std = st.number_input("n_std (rekomendasi 2.0):", min_value=0.5, max_value=5.0, value=2.0)
                                         params = {"check_types": str(check_types), "window": window, "n_std": n_std}
-                                    elif metode_opt == "STL":
-                                        params = {"z_thresh": z_thresh, "auto_thresh": auto_thresh, "min_periods": 16}
-                                        if auto_thresh:
-                                            params["percentile"] = percentile
-                                    elif metode_opt == "IQR":
-                                        params = {"check_types": str(check_types), "multiplier": multiplier}
+                                        ready_to_save = True
 
+                                    elif metode_opt == "STL":
+                                        thresh_type = st.radio("Threshold Type:", ["Manual", "Distribusi (Quantile)"], horizontal=True)
+                                        auto_thresh = (thresh_type == "Distribusi (Quantile)")
+                                        if auto_thresh:
+                                            percentile = st.number_input("Percentile (rekomendasi 95):", min_value=50.0, max_value=100.0, value=95.0)
+                                            params = {"auto_thresh": True, "percentile": percentile, "min_periods": 16}
+                                        else:
+                                            z_thresh = st.number_input("Nilai z_thresh untuk residual (rekomendasi 2.5):", min_value=0.1, max_value=10.0, value=2.5)
+                                            params = {"z_thresh": z_thresh, "auto_thresh": False, "min_periods": 16}
+                                        ready_to_save = True
+
+                                    elif metode_opt == "IQR":
+                                        check_types = st.multiselect("Check Type:", options=["YoY", "MoM", "QoQ"], default=["YoY", "MoM", "QoQ"])
+                                        multiplier = st.number_input("Multiplier IQR (rekomendasi 1.5):", min_value=0.5, max_value=5.0, value=1.5)
+                                        params = {"check_types": str(check_types), "multiplier": multiplier}
+                                        ready_to_save = True
+
+                            submit_rule = st.button("Simpan Rule Baru")
+                            if submit_rule:
+                                if metode_opt == "Choose options":
+                                    st.error("Silakan pilih Metode terlebih dahulu.")
+                                elif not new_name.strip():
+                                    st.error("Nama Rule tidak boleh kosong.")
+                                elif ready_to_save:
                                     formula = build_formula_string(metode_opt, params)
                                     new_row = {
                                         "No": len(st.session_state.rules_df) + 1,
@@ -1340,27 +1388,12 @@ else:
 
                             if all_results:
                                 final_results = pd.concat(all_results, ignore_index=True)
-                                flagged_only = final_results[final_results["Status"] == "FLAG"]
-                                st.success(f"✓ Selesai! Total records: {len(final_results):,}. Flagged: {len(flagged_only):,}")
-
-                                f_col1, f_col2 = st.columns(2)
-                                f_col1.metric("Flagged Records", f"{len(flagged_only):,}")
-                                f_col2.metric("OK Records", f"{len(final_results) - len(flagged_only):,}")
-
-                                numeric_cols_plaus = ["Nilai_Curr", "Nilai_Prev"]
-                                res_tab1, res_tab2 = st.tabs(["Flagged Only", "All Results"])
-                                with res_tab1:
-                                    if not flagged_only.empty:
-                                        st.dataframe(format_df(flagged_only, numeric_cols_plaus), use_container_width=True)
-                                    else:
-                                        st.success("Tidak ada Flagged records! 🎉")
-                                with res_tab2:
-                                    st.dataframe(format_df(final_results, numeric_cols_plaus), use_container_width=True)
-
-                                output = BytesIO()
+                                
+                                # Export ALL
+                                output_all = BytesIO()
                                 WIB = pytz.timezone('Asia/Jakarta')
                                 tanggal = datetime.now(WIB).strftime("%Y%m%d_%H%M")
-                                with pd.ExcelWriter(output, engine="openpyxl") as writer:
+                                with pd.ExcelWriter(output_all, engine="openpyxl") as writer:
                                     summary_rows = []
                                     for rule_no in active_rules:
                                         sub = final_results[final_results["Rule No"] == rule_no]
@@ -1371,7 +1404,8 @@ else:
                                             "Total FLAG": sub["Status"].eq("FLAG").sum(),
                                             "Total OK": sub["Status"].eq("OK").sum(),
                                         })
-                                    pd.DataFrame(summary_rows).to_excel(writer, sheet_name="Summary", index=False)
+                                    if summary_rows:
+                                        pd.DataFrame(summary_rows).to_excel(writer, sheet_name="Summary", index=False)
                                     st.session_state.rules_df.to_excel(writer, sheet_name="Rules Config", index=False)
                                     for rule_no in active_rules:
                                         sub = final_results[final_results["Rule No"] == rule_no]
@@ -1383,12 +1417,73 @@ else:
                                         if not flagged.empty:
                                             sf = f"R{rule_no}_FLAG"[:31]
                                             flagged.to_excel(writer, sheet_name=sf, index=False)
-
+                                            
                                 st.download_button(
-                                    label="📥 Download Laporan Plausibility (Excel)",
-                                    data=output.getvalue(),
-                                    file_name=f"hasil_qa_plausibility_{tanggal}.xlsx",
-                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                    label="📥 Download Laporan ALL Tabel (Excel)",
+                                    data=output_all.getvalue(),
+                                    file_name=f"Plausibility_ALL_{tanggal}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    key="dl_plaus_all"
                                 )
+                                st.markdown("---")
+
+                                for tbl in selected_tabel:
+                                    st.markdown(f"### Hasil: Tabel {tbl}")
+                                    res_tbl = final_results[final_results["Tabel"] == tbl]
+                                    if res_tbl.empty:
+                                        st.write("Tidak ada hasil plausibility untuk tabel ini.")
+                                        st.markdown("---")
+                                        continue
+
+                                    flagged_only = res_tbl[res_tbl["Status"] == "FLAG"]
+                                    f_col1, f_col2 = st.columns(2)
+                                    f_col1.metric("Flagged Records", f"{len(flagged_only):,}")
+                                    f_col2.metric("OK Records", f"{len(res_tbl) - len(flagged_only):,}")
+
+                                    numeric_cols_plaus = ["Nilai_Curr", "Nilai_Prev"]
+                                    res_tab1, res_tab2 = st.tabs(["Flagged Only", "All Results"])
+                                    with res_tab1:
+                                        if not flagged_only.empty:
+                                            st.dataframe(format_df(flagged_only, numeric_cols_plaus), use_container_width=True)
+                                        else:
+                                            st.success("Tidak ada Flagged records! 🎉")
+                                    with res_tab2:
+                                        st.dataframe(format_df(res_tbl, numeric_cols_plaus), use_container_width=True)
+
+                                    # Per table download
+                                    output_tbl = BytesIO()
+                                    with pd.ExcelWriter(output_tbl, engine="openpyxl") as writer:
+                                        summary_rows_tbl = []
+                                        for rule_no in active_rules:
+                                            sub = res_tbl[res_tbl["Rule No"] == rule_no]
+                                            if sub.empty: continue
+                                            summary_rows_tbl.append({
+                                                "Rule No": rule_no, "Nama Rule": sub["Nama Rule"].iloc[0],
+                                                "Metode": sub["Metode"].iloc[0], "Total Dicek": len(sub),
+                                                "Total FLAG": sub["Status"].eq("FLAG").sum(),
+                                                "Total OK": sub["Status"].eq("OK").sum(),
+                                            })
+                                        if summary_rows_tbl:
+                                            pd.DataFrame(summary_rows_tbl).to_excel(writer, sheet_name="Summary", index=False)
+                                            for rule_no in active_rules:
+                                                sub = res_tbl[res_tbl["Rule No"] == rule_no]
+                                                if sub.empty: continue
+                                                rule_name = sub["Nama Rule"].iloc[0]
+                                                sn = f"R{rule_no}_{rule_name}"[:31]
+                                                sub.to_excel(writer, sheet_name=sn, index=False)
+                                                flagged = sub[sub["Status"] == "FLAG"]
+                                                if not flagged.empty:
+                                                    sf = f"R{rule_no}_FLAG"[:31]
+                                                    flagged.to_excel(writer, sheet_name=sf, index=False)
+                                            
+                                    if summary_rows_tbl:
+                                        st.download_button(
+                                            label=f"📥 Download Laporan {tbl} (Excel)",
+                                            data=output_tbl.getvalue(),
+                                            file_name=f"Plausibility_{tbl}_{tanggal}.xlsx",
+                                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                            key=f"dl_plaus_{tbl}"
+                                        )
+                                    st.markdown("---")
                             else:
                                 st.warning("Tidak ada hasil yang dihasilkan dari rule yang dipilih.")
